@@ -1,6 +1,7 @@
 library apex_codepush_client;
 
 import 'dart:io';
+import 'dart:ui';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -16,7 +17,7 @@ class _UpdateConfig {
   static const String apiBaseUrl = String.fromEnvironment('APEX_API_URL', defaultValue: 'https://apexcodepush.johnmarctumulak.com/api');
   static const String versionName = String.fromEnvironment('APEX_VERSION_NAME', defaultValue: '1.0.0');
   static const String platform = String.fromEnvironment('APEX_PLATFORM', defaultValue: 'android');
-  static int currentPatch = 0;
+  static const int currentPatch = int.fromEnvironment('APEX_CURRENT_PATCH', defaultValue: 0);
 }
 
 /// The main entry point for the ApexCodePush client.
@@ -33,9 +34,10 @@ class ApexCodePush {
     }
 
     final deviceId = await _getDeviceId();
+    final currentPatch = await _getCurrentPatch();
 
     // Fire-and-forget telemetry report
-    _reportTelemetry(deviceId);
+    _reportTelemetry(deviceId, currentPatch);
 
     try {
       final response = await http
@@ -46,7 +48,7 @@ class ApexCodePush {
               'app_id': _UpdateConfig.appId,
               'version_name': _UpdateConfig.versionName,
               'platform': _UpdateConfig.platform,
-              'current_patch': _UpdateConfig.currentPatch,
+              'current_patch': currentPatch,
               'device_id': deviceId,
             }),
           )
@@ -62,6 +64,7 @@ class ApexCodePush {
       _showUpdateDialog(
         context: context,
         patchNumber: data['patch_number'],
+        type: data['type'] ?? 'patch',
         downloadUrl: data['download_url'],
         releaseNotes: data['release_notes'] ?? 'Performance improvements and bug fixes.',
         isMandatory: data['is_mandatory'] == true,
@@ -72,7 +75,7 @@ class ApexCodePush {
   }
 
   /// Sends a background ping to the server to update device telemetry metrics
-  static Future<void> _reportTelemetry(String deviceId) async {
+  static Future<void> _reportTelemetry(String deviceId, int currentPatch) async {
     try {
       await http.post(
         Uri.parse('${_UpdateConfig.apiBaseUrl}/updates/telemetry'),
@@ -81,7 +84,7 @@ class ApexCodePush {
           'app_id': _UpdateConfig.appId,
           'device_id': deviceId,
           'version_name': _UpdateConfig.versionName,
-          'current_patch': _UpdateConfig.currentPatch,
+          'current_patch': currentPatch,
           'status': 'updated',
         }),
       ).timeout(const Duration(seconds: 10));
@@ -98,6 +101,12 @@ class ApexCodePush {
       await storage.write(key: 'device_id', value: deviceId);
     }
     return deviceId;
+  }
+
+  static Future<int> _getCurrentPatch() async {
+    const storage = FlutterSecureStorage();
+    String? patchStr = await storage.read(key: 'current_patch');
+    return patchStr != null ? int.tryParse(patchStr) ?? _UpdateConfig.currentPatch : _UpdateConfig.currentPatch;
   }
 
   /// Optional method to manually send telemetry logs to your dashboard.
@@ -121,6 +130,7 @@ class ApexCodePush {
   static void _showUpdateDialog({
     required BuildContext context,
     required int patchNumber,
+    required String type,
     required String downloadUrl,
     required String releaseNotes,
     required bool isMandatory,
@@ -130,6 +140,7 @@ class ApexCodePush {
       barrierDismissible: !isMandatory,
       builder: (context) => _UpdateDialog(
         patchNumber: patchNumber,
+        type: type,
         downloadUrl: downloadUrl,
         releaseNotes: releaseNotes,
         isMandatory: isMandatory,
@@ -140,6 +151,7 @@ class ApexCodePush {
 
 class _UpdateDialog extends StatefulWidget {
   final int patchNumber;
+  final String type;
   final String downloadUrl;
   final String releaseNotes;
   final bool isMandatory;
@@ -147,6 +159,7 @@ class _UpdateDialog extends StatefulWidget {
   const _UpdateDialog({
     Key? key,
     required this.patchNumber,
+    required this.type,
     required this.downloadUrl,
     required this.releaseNotes,
     required this.isMandatory,
@@ -201,6 +214,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         }
       } else {
         await ApexCodePush.sendLog('info', 'Successfully launched installer for Patch #${widget.patchNumber}');
+        const storage = FlutterSecureStorage();
+        await storage.write(key: 'current_patch', value: widget.patchNumber.toString());
       }
     } catch (e) {
       await ApexCodePush.sendLog('error', 'Download failed: $e');
@@ -222,66 +237,158 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   Widget build(BuildContext context) {
     return WillPopScope(
       onWillPop: () async => !widget.isMandatory,
-      child: AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(Icons.system_update, color: Colors.blue),
-            const SizedBox(width: 8),
-            const Text('Update Available'),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'A new patch (Update #${widget.patchNumber}) is ready to install.',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(24),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 15, sigmaY: 15),
+            child: Container(
+              padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
-                color: Colors.grey.shade100,
-                borderRadius: BorderRadius.circular(8),
+                color: Colors.white.withOpacity(0.15),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: Colors.white.withOpacity(0.3), width: 1.5),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.2),
+                    blurRadius: 20,
+                    spreadRadius: -5,
+                  ),
+                ],
               ),
-              child: Text(
-                widget.releaseNotes,
-                style: const TextStyle(fontSize: 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Icon header
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      widget.type == 'version' ? Icons.rocket_launch_rounded : Icons.system_update_rounded,
+                      color: Colors.white,
+                      size: 32,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  // Title
+                  Text(
+                    widget.type == 'version' ? 'New Version Available' : 'Update Available',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.2,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  // Body
+                  Text(
+                    widget.type == 'version'
+                        ? 'A new version of the app is available. Please update to enjoy the latest features and improvements.'
+                        : 'A new patch (Update #${widget.patchNumber}) is ready to install.',
+                    style: TextStyle(color: Colors.white.withOpacity(0.8), fontSize: 14, height: 1.5),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 20),
+                  // Release Notes
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.white.withOpacity(0.1)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'RELEASE NOTES',
+                          style: TextStyle(
+                            color: Colors.white54,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 2,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          widget.releaseNotes,
+                          style: const TextStyle(color: Colors.white, fontSize: 14),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  
+                  // Progress Bar
+                  if (_isDownloading) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: LinearProgressIndicator(
+                        value: _progress,
+                        backgroundColor: Colors.white.withOpacity(0.1),
+                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                        minHeight: 6,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${(_progress * 100).toStringAsFixed(1)}% downloaded',
+                      style: TextStyle(fontSize: 12, color: Colors.white.withOpacity(0.6)),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
+
+                  // Actions
+                  Row(
+                    children: [
+                      if (!widget.isMandatory && !_isDownloading)
+                        Expanded(
+                          child: TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            child: Text(
+                              'LATER',
+                              style: TextStyle(color: Colors.white.withOpacity(0.6), fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      if (!widget.isMandatory && !_isDownloading) const SizedBox(width: 12),
+                      Expanded(
+                        flex: 2,
+                        child: ElevatedButton(
+                          onPressed: _isDownloading ? null : _startDownload,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: const Color(0xFF1A237E), // Theme color
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            elevation: 5,
+                            shadowColor: Colors.black.withOpacity(0.3),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          child: Text(
+                            _isDownloading ? 'DOWNLOADING...' : 'UPDATE NOW',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, letterSpacing: 1),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-            ),
-            if (_isDownloading) ...[
-              const SizedBox(height: 20),
-              LinearProgressIndicator(value: _progress),
-              const SizedBox(height: 8),
-              Center(
-                child: Text(
-                  '${(_progress * 100).toStringAsFixed(1)}% downloaded',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-              ),
-            ],
-          ],
-        ),
-        actions: [
-          if (!widget.isMandatory && !_isDownloading)
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('LATER', style: TextStyle(color: Colors.grey)),
-            ),
-          ElevatedButton(
-            onPressed: _isDownloading ? null : _startDownload,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.blue,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            child: Text(
-              _isDownloading ? 'DOWNLOADING...' : 'UPDATE NOW',
-              style: const TextStyle(color: Colors.white),
             ),
           ),
-        ],
+        ),
       ),
     );
   }
