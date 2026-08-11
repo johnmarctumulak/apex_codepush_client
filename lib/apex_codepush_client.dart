@@ -94,19 +94,36 @@ class ApexCodePush {
   }
 
   static Future<String> _getDeviceId() async {
-    const storage = FlutterSecureStorage();
-    String? deviceId = await storage.read(key: 'device_id');
-    if (deviceId == null) {
-      deviceId = const Uuid().v4();
-      await storage.write(key: 'device_id', value: deviceId);
+    try {
+      const storage = FlutterSecureStorage();
+      String? deviceId = await storage.read(key: 'device_id');
+      if (deviceId == null) {
+        deviceId = const Uuid().v4();
+        await storage.write(key: 'device_id', value: deviceId);
+      }
+      return deviceId;
+    } catch (_) {
+      return const Uuid().v4();
     }
-    return deviceId;
   }
 
   static Future<int> _getCurrentPatch() async {
-    const storage = FlutterSecureStorage();
-    String? patchStr = await storage.read(key: 'current_patch');
-    return patchStr != null ? int.tryParse(patchStr) ?? _UpdateConfig.currentPatch : _UpdateConfig.currentPatch;
+    try {
+      const storage = FlutterSecureStorage();
+      String? patchStr = await storage.read(key: 'current_patch');
+      int savedPatch = patchStr != null ? int.tryParse(patchStr) ?? 0 : 0;
+      
+      if (_UpdateConfig.currentPatch > savedPatch) {
+        try {
+          await storage.write(key: 'current_patch', value: _UpdateConfig.currentPatch.toString());
+        } catch (_) {}
+        return _UpdateConfig.currentPatch;
+      }
+      
+      return savedPatch > 0 ? savedPatch : _UpdateConfig.currentPatch;
+    } catch (_) {
+      return _UpdateConfig.currentPatch;
+    }
   }
 
   /// Optional method to manually send telemetry logs to your dashboard.
