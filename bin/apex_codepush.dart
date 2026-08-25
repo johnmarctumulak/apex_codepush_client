@@ -120,7 +120,7 @@ void main(List<String> arguments) async {
   print('[4/5] BUILD       Building $platform release binary ($versionName)...');
   String buildCommand = platform == 'android' ? 'apk' : 'ios';
   var buildProcess = await Process.start('flutter', [
-    'build', buildCommand, '--release',
+    'build', buildCommand, '--release', '--target-platform', 'android-arm64,android-x64',
     '--no-tree-shake-icons',
     '--dart-define=APEX_APP_ID=$appId',
     '--dart-define=APEX_API_URL=$baseUrl',

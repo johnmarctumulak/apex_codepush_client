@@ -1,4 +1,4 @@
-library apex_codepush_client;
+﻿library apex_codepush_client;
 
 import 'dart:io';
 import 'dart:ui';
@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:uuid/uuid.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -33,11 +34,11 @@ class ApexCodePush {
       return;
     }
 
-    final deviceId = await _getDeviceId();
+    final deviceDetails = await _getDeviceInfo();
     final currentPatch = await _getCurrentPatch();
 
     // Fire-and-forget telemetry report
-    _reportTelemetry(deviceId, currentPatch);
+    _reportTelemetry(deviceDetails, currentPatch);
 
     try {
       final response = await http
@@ -49,7 +50,9 @@ class ApexCodePush {
               'version_name': _UpdateConfig.versionName,
               'platform': _UpdateConfig.platform,
               'current_patch': currentPatch,
-              'device_id': deviceId,
+              'device_id': deviceDetails['device_id'],
+              'device_model': deviceDetails['device_model'],
+              'os_version': deviceDetails['os_version'],
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -75,14 +78,16 @@ class ApexCodePush {
   }
 
   /// Sends a background ping to the server to update device telemetry metrics
-  static Future<void> _reportTelemetry(String deviceId, int currentPatch) async {
+  static Future<void> _reportTelemetry(Map<String, String> deviceDetails, int currentPatch) async {
     try {
       await http.post(
         Uri.parse('${_UpdateConfig.apiBaseUrl}/updates/telemetry'),
         headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
         body: jsonEncode({
           'app_id': _UpdateConfig.appId,
-          'device_id': deviceId,
+          'device_id': deviceDetails['device_id'],
+          'device_model': deviceDetails['device_model'],
+          'os_version': deviceDetails['os_version'],
           'version_name': _UpdateConfig.versionName,
           'current_patch': currentPatch,
           'status': 'updated',
@@ -93,18 +98,40 @@ class ApexCodePush {
     }
   }
 
-  static Future<String> _getDeviceId() async {
+  /// Retrieves stable device identifier and model info (persists across reinstallation)
+  static Future<Map<String, String>> _getDeviceInfo() async {
+    const storage = FlutterSecureStorage();
+    String? deviceId = await storage.read(key: 'device_id');
+    String deviceModel = 'Android Device';
+    String osVersion = 'Android';
+
     try {
-      const storage = FlutterSecureStorage();
-      String? deviceId = await storage.read(key: 'device_id');
-      if (deviceId == null) {
-        deviceId = const Uuid().v4();
-        await storage.write(key: 'device_id', value: deviceId);
+      final deviceInfoPlugin = DeviceInfoPlugin();
+      if (Platform.isAndroid) {
+        final androidInfo = await deviceInfoPlugin.androidInfo;
+        deviceModel = '${androidInfo.manufacturer} ${androidInfo.model}'.trim();
+        osVersion = 'Android ${androidInfo.version.release} (SDK ${androidInfo.version.sdkInt})';
+        
+        // Generate persistent hardware-based ID if not already saved
+        if (deviceId == null || deviceId.isEmpty) {
+          deviceId = 'android_${androidInfo.id}_${androidInfo.fingerprint.hashCode.toRadixString(16)}';
+          await storage.write(key: 'device_id', value: deviceId);
+        }
       }
-      return deviceId;
     } catch (_) {
-      return const Uuid().v4();
+      if (deviceId == null || deviceId.isEmpty) {
+        deviceId = const Uuid().v4();
+        try {
+          await storage.write(key: 'device_id', value: deviceId);
+        } catch (_) {}
+      }
     }
+
+    return {
+      'device_id': deviceId ?? const Uuid().v4(),
+      'device_model': deviceModel,
+      'os_version': osVersion,
+    };
   }
 
   static Future<int> _getCurrentPatch() async {
@@ -130,13 +157,13 @@ class ApexCodePush {
   static Future<void> sendLog(String level, String message) async {
     if (_UpdateConfig.apiBaseUrl.isEmpty) return;
     try {
-      final deviceId = await _getDeviceId();
+      final deviceDetails = await _getDeviceInfo();
       await http.post(
         Uri.parse('${_UpdateConfig.apiBaseUrl}/telemetry/log'),
         headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
         body: jsonEncode({
           'app_id': _UpdateConfig.appId,
-          'device_id': deviceId,
+          'device_id': deviceDetails['device_id'],
           'level': level,
           'message': message,
         }),
